@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Resume Analyzer · AI-Powered</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { background: #0a0a0f; min-height: 100%; }
+    textarea:focus { border-color: rgba(52,211,153,0.5) !important; outline: none; }
+    input:focus  { border-color: rgba(96,165,250,0.4)  !important; outline: none; }
+    @keyframes fadeUp { from { opacity:0; transform:translateY(14px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes pulse  { 0%,100%{opacity:1} 50%{opacity:0.45} }
+    @keyframes spin   { to { transform:rotate(360deg); } }
+    textarea::placeholder, input::placeholder { color: rgba(255,255,255,0.22); }
+    ::-webkit-scrollbar { width:5px; height:5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius:3px; }
+    button:hover { opacity: 0.85; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const e = React.createElement;
+const { useState, useRef, useEffect } = React;
+
+/* ─── CONFIG ──────────────────────────────────────────────────────────────── */
+const API_KEY = "YOUR_ANTHROPIC_API_KEY"; // 🔑 Replace with your Anthropic key
+
+/* ─── PROMPTS ─────────────────────────────────────────────────────────────── */
+const ANALYSIS_PROMPT = `You are an expert career advisor and ATS specialist. Analyze the resume against the job description.
+
+Return ONLY valid JSON (no markdown, no backticks):
+{
+  "score": <0-100>,
+  "scoreLabel": "<Excellent Match|Strong Match|Good Match|Fair Match|Weak Match>",
+  "summary": "<2-3 sentence assessment>",
+  "breakdown": { "experience":<0-100>, "skills":<0-100>, "education":<0-100>, "keywords":<0-100> },
+  "strengths": ["<s1>","<s2>","<s3>"],
+  "missingKeywords": ["<k1>","<k2>","<k3>","<k4>","<k5>"],
+  "rewrites": [
+    {"original":"<weak bullet from resume>","improved":"<stronger version with metrics>"},
+    {"original":"<weak bullet from resume>","improved":"<stronger version>"},
+    {"original":"<weak bullet from resume>","improved":"<stronger version>"}
+  ],
+  "suggestions": ["<tip1>","<tip2>","<tip3>","<tip4>"],
+  "atsScore": <0-100>,
+  "atsTips": ["<ats1>","<ats2>"]
+}
+
+RESUME:
+{RESUME}
+
+JOB DESCRIPTION:
+{JOB}`;
+
+const REWRITE_PROMPT = `You are an expert resume writer and career coach. Rewrite the candidate's resume to be optimally tailored for the target job description.
+
+Rules:
+- Keep ALL real experience, education, and facts from the original resume — do NOT invent anything
+- Incorporate the missing keywords naturally throughout the resume
+- Rewrite all bullet points to be strong, metric-driven, and impact-focused
+- Apply all suggestions from the analysis
+- Structure it professionally: Contact Info, Summary, Experience, Education, Skills
+- Make the summary directly speak to the target role
+- Use plain text format, no markdown symbols like ** or ##, just clean sections with ALL CAPS headers
+
+ORIGINAL RESUME:
+{RESUME}
+
+TARGET JOB DESCRIPTION:
+{JOB}
+
+ANALYSIS INSIGHTS:
+Missing Keywords: {KEYWORDS}
+Suggestions: {SUGGESTIONS}
+
+Return ONLY the rewritten resume text. No intro, no explanation, just the resume.`;
+
+/* ─── DEMO DATA ───────────────────────────────────────────────────────────── */
+const DEMO_RESUME = `Alex Johnson
+San Francisco, CA | alex@email.com | linkedin.com/in/alexjohnson | github.com/alexj
+
+SUMMARY
+Full-stack software engineer with 4 years of experience building web applications. Proficient in React, Node.js, and cloud infrastructure. Passionate about clean code and user-centered design.
+
+EXPERIENCE
+Software Engineer — Acme Corp (2021–Present)
+• Worked on the company website and internal tools
+• Helped migrate some services to AWS
+• Fixed bugs and added features to the React frontend
+• Attended sprint meetings and wrote documentation
+
+Junior Developer — StartupXYZ (2020–2021)
+• Assisted with backend development using Node.js
+• Wrote unit tests for existing code
+• Helped maintain the PostgreSQL database
+
+EDUCATION
+B.S. Computer Science — UC Berkeley, 2020
+
+SKILLS
+JavaScript, React, Node.js, PostgreSQL, AWS, Git, Python`;
+
+const DEMO_JOB = `Senior Frontend Engineer — TechCorp
+San Francisco, CA (Hybrid) | Full-time
+
+We're looking for a Senior Frontend Engineer to lead development of our core product.
+
+Responsibilities:
+• Architect and build scalable React applications
+• Mentor junior engineers and conduct code reviews
+• Collaborate with design on UX/UI implementation
+• Own performance optimization and accessibility
+• Drive technical decisions and system design
+
+Requirements:
+• 4+ years frontend engineering experience
+• Expert-level React and TypeScript
+• Experience with Next.js and GraphQL
+• Strong CSS/Tailwind skills
+• CI/CD pipeline experience (GitHub Actions)
+• Proven ability to mentor other engineers`;
+
+const DEMO_RESULT = {
+  score: 61, scoreLabel: "Good Match",
+  summary: "Alex has a solid foundation in React and Node.js that aligns with the core technical requirements. However, the resume lacks specificity — there are no metrics, no mention of TypeScript or Next.js, and no evidence of senior-level responsibilities like mentoring or system design. Strengthening these areas would significantly improve the match.",
+  breakdown: { experience: 65, skills: 58, education: 80, keywords: 52 },
+  strengths: [
+    "4 years of React and Node.js experience directly matches the core technical stack required",
+    "AWS cloud experience aligns with the company's infrastructure expectations",
+    "UC Berkeley CS degree signals strong technical fundamentals"
+  ],
+  missingKeywords: ["TypeScript", "Next.js", "GraphQL", "Tailwind CSS", "CI/CD", "GitHub Actions"],
+  rewrites: [
+    { original: "Worked on the company website and internal tools", improved: "Led frontend development of company website serving 50K+ monthly users and 3 internal tools used by 200+ employees, reducing operational overhead by 30%" },
+    { original: "Helped migrate some services to AWS", improved: "Architected and executed migration of 5 backend services to AWS (EC2, Lambda, RDS), improving uptime from 97% to 99.9% and cutting infrastructure costs by 22%" },
+    { original: "Fixed bugs and added features to the React frontend", improved: "Resolved 80+ production bugs and shipped 12 major React features, improving Core Web Vitals scores by 40% and reducing bounce rate by 15%" }
+  ],
+  suggestions: [
+    "Add TypeScript to your skills immediately — it's explicitly required and conspicuously absent",
+    "Include a Key Projects section demonstrating Next.js or GraphQL work",
+    "Rewrite every bullet point to include a metric or business outcome",
+    "Add a line about mentoring or leading other developers — this is a senior role"
+  ],
+  atsScore: 48,
+  atsTips: [
+    "Critical: Add 'TypeScript', 'Next.js', 'GraphQL', and 'CI/CD' verbatim — ATS will likely auto-reject without these keywords",
+    "Replace vague verbs like 'helped' and 'worked on' with action verbs: led, architected, owned, drove"
+  ]
+};
+
+/* ─── HELPERS ─────────────────────────────────────────────────────────────── */
+function callClaude(messages, maxTokens) {
+  return fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": API_KEY,
+      "anthropic-version": "2023-06-01",
+      "anthropic-dangerous-direct-browser-access": "true"
+    },
+    body: JSON.stringify({ model: "claude-sonnet-4-20250514", max_tokens: maxTokens, messages })
+  }).then(r => r.json());
+}
+
+function exportResultsPDF(result, rewrittenResume) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pw = doc.internal.pageSize.getWidth();
+  const margin = 18;
+  const maxW = pw - margin * 2;
+  let y = 22;
+
+  function checkPage(needed) {
+    if (y + needed > 275) { doc.addPage(); y = 20; }
+  }
+
+  function heading(text, size, color) {
+    checkPage(10);
+    doc.setFontSize(size || 13);
+    doc.setTextColor(color || "#1a1a2e");
+    doc.setFont("helvetica", "bold");
+    doc.text(text, margin, y);
+    y += (size || 13) * 0.5 + 2;
+  }
+
+  function body(text, size) {
+    doc.setFontSize(size || 10);
+    doc.setTextColor("#333333");
+    doc.setFont("helvetica", "normal");
+    const lines = doc.splitTextToSize(text, maxW);
+    lines.forEach(line => { checkPage(6); doc.text(line, margin, y); y += 5.5; });
+  }
+
+  function divider() {
+    checkPage(5);
+    doc.setDrawColor("#e5e7eb");
+    doc.line(margin, y, pw - margin, y);
+    y += 5;
+  }
+
+  function badge(label, x, bY, color) {
+    doc.setFillColor(color || "#34d399");
+    doc.setDrawColor(color || "#34d399");
+    doc.roundedRect(x, bY - 4, doc.getTextWidth(label) + 6, 6, 1.5, 1.5, "F");
+    doc.setTextColor("#ffffff");
+    doc.setFontSize(8);
+    doc.setFont("helvetica", "bold");
+    doc.text(label, x + 3, bY);
+    return doc.getTextWidth(label) + 9;
+  }
+
+  // ── Title ──
+  doc.setFillColor("#0a0a0f");
+  doc.rect(0, 0, pw, 28, "F");
+  doc.setFontSize(20);
+  doc.setTextColor("#ffffff");
+  doc.setFont("helvetica", "bold");
+  doc.text("Resume Analysis Report", margin, 16);
+  doc.setFontSize(9);
+  doc.setTextColor("#34d399");
+  doc.text("Generated by Resume Analyzer · Powered by Claude AI", margin, 23);
+  y = 36;
+
+  // ── Scores ──
+  heading("Match Scores", 12, "#0a0a0f");
+  const scoreColor = result.score >= 80 ? "#34d399" : result.score >= 60 ? "#f59e0b" : result.score >= 40 ? "#f97316" : "#ef4444";
+  const atsColor   = result.atsScore >= 80 ? "#34d399" : result.atsScore >= 60 ? "#f59e0b" : result.atsScore >= 40 ? "#f97316" : "#ef4444";
+  doc.setFontSize(10); doc.setTextColor("#555"); doc.setFont("helvetica","normal");
+  doc.text(`Overall Match: `, margin, y);
+  doc.setFont("helvetica","bold"); doc.setTextColor(scoreColor);
+  doc.text(`${result.score}/100 — ${result.scoreLabel}`, margin + 28, y);
+  y += 6;
+  doc.setFont("helvetica","normal"); doc.setTextColor("#555");
+  doc.text(`ATS Score: `, margin, y);
+  doc.setFont("helvetica","bold"); doc.setTextColor(atsColor);
+  doc.text(`${result.atsScore}/100`, margin + 22, y);
+  y += 9;
+  divider();
+
+  // ── Summary ──
+  heading("Summary", 11, "#0a0a0f");
+  body(result.summary);
+  y += 3; divider();
+
+  // ── Breakdown ──
+  if (result.breakdown) {
+    heading("Score Breakdown", 11, "#0a0a0f");
+    ["experience","skills","education","keywords"].forEach(k => {
+      const val = result.breakdown[k];
+      const col = val>=80?"#34d399":val>=60?"#f59e0b":val>=40?"#f97316":"#ef4444";
+      doc.setFontSize(9); doc.setFont("helvetica","normal"); doc.setTextColor("#555");
+      const label = k.charAt(0).toUpperCase()+k.slice(1);
+      doc.text(label, margin, y);
+      doc.setFillColor("#e5e7eb");
+      doc.roundedRect(margin+30, y-3.5, 80, 4, 1, 1, "F");
+      doc.setFillColor(col);
+      doc.roundedRect(margin+30, y-3.5, 80*(val/100), 4, 1, 1, "F");
+      doc.setFont("helvetica","bold"); doc.setTextColor(col);
+      doc.text(String(val), margin+114, y);
+      y += 7;
+    });
+    y += 2; divider();
+  }
+
+  // ── Strengths ──
+  heading("Strengths", 11, "#0a0a0f");
+  (result.strengths||[]).forEach(s => { checkPage(8); body("✓  " + s); y += 1; });
+  y += 2; divider();
+
+  // ── Missing Keywords ──
+  heading("Missing Keywords", 11, "#0a0a0f");
+  let kx = margin;
+  (result.missingKeywords||[]).forEach(k => {
+    checkPage(8);
+    if (kx + doc.getTextWidth(k) + 12 > pw - margin) { kx = margin; y += 7; }
+    const w = badge(k, kx, y, "#ef4444");
+    kx += w;
+  });
+  y += 9; divider();
+
+  // ── Bullet Rewrites ──
+  if (result.rewrites && result.rewrites.length) {
+    heading("Bullet Point Rewrites", 11, "#0a0a0f");
+    result.rewrites.forEach((r, i) => {
+      checkPage(20);
+      doc.setFontSize(8); doc.setFont("helvetica","bold"); doc.setTextColor("#ef4444");
+      doc.text("BEFORE:", margin, y); y += 5;
+      doc.setFont("helvetica","italic"); doc.setTextColor("#666");
+      doc.splitTextToSize(r.original, maxW).forEach(l => { checkPage(6); doc.text(l, margin+3, y); y+=5; });
+      y += 1;
+      doc.setFont("helvetica","bold"); doc.setTextColor("#34d399");
+      doc.text("AFTER:", margin, y); y += 5;
+      doc.setFont("helvetica","normal"); doc.setTextColor("#222");
+      doc.splitTextToSize(r.improved, maxW).forEach(l => { checkPage(6); doc.text(l, margin+3, y); y+=5; });
+      y += 4;
+    });
+    divider();
+  }
+
+  // ── Suggestions ──
+  heading("Suggestions to Improve", 11, "#0a0a0f");
+  (result.suggestions||[]).forEach((s,i) => { checkPage(8); body(`${i+1}.  ${s}`); y+=1; });
+  y += 2; divider();
+
+  // ── ATS Tips ──
+  heading("ATS Compatibility Tips", 11, "#0a0a0f");
+  (result.atsTips||[]).forEach(t => { checkPage(8); body("⚠  " + t); y+=1; });
+
+  // ── Rewritten Resume (if available) ──
+  if (rewrittenResume) {
+    doc.addPage(); y = 20;
+    doc.setFillColor("#0a0a0f");
+    doc.rect(0, 0, pw, 24, "F");
+    doc.setFontSize(16); doc.setTextColor("#ffffff"); doc.setFont("helvetica","bold");
+    doc.text("Rewritten Resume", margin, 15);
+    y = 32;
+    rewrittenResume.split("\n").forEach(line => {
+      checkPage(6);
+      const trimmed = line.trim();
+      if (!trimmed) { y += 3; return; }
+      const isHeader = trimmed === trimmed.toUpperCase() && trimmed.length > 2 && trimmed.length < 40;
+      if (isHeader) {
+        y += 2;
+        doc.setFontSize(11); doc.setFont("helvetica","bold"); doc.setTextColor("#0a0a0f");
+        doc.text(trimmed, margin, y);
+        doc.setDrawColor("#34d399"); doc.setLineWidth(0.5);
+        doc.line(margin, y+1.5, pw-margin, y+1.5);
+        y += 7;
+      } else {
+        doc.setFontSize(9.5); doc.setFont("helvetica","normal"); doc.setTextColor("#222");
+        doc.splitTextToSize(trimmed, maxW).forEach(l => { checkPage(6); doc.text(l, margin, y); y+=5.5; });
+      }
+    });
+  }
+
+  doc.save("resume-analysis.pdf");
+}
+
+/* ─── COMPONENTS ──────────────────────────────────────────────────────────── */
+function Spinner({ size=14, color="#34d399", bg="rgba(52,211,153,0.25)" }) {
+  return e("span", { style: { width:size, height:size, border:`1.5px solid ${bg}`, borderTopColor:color, borderRadius:"50%", animation:"spin 0.75s linear infinite", display:"inline-block", flexShrink:0 } });
+}
+
+function CircularScore({ score, label, size=160, sub="" }) {
+  const r=(size-16)/2, circ=2*Math.PI*r;
+  const [anim,setAnim]=useState(0);
+  useEffect(()=>{
+    let start=null;
+    const step=ts=>{ if(!start)start=ts; const p=Math.min((ts-start)/1200,1); setAnim(Math.round(p*score)); if(p<1)requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  },[score]);
+  const color=score>=80?"#34d399":score>=60?"#fbbf24":score>=40?"#fb923c":"#f87171";
+  return e("div",{style:{display:"flex",flexDirection:"column",alignItems:"center",gap:"0.5rem"}},
+    e("svg",{width:size,height:size,style:{transform:"rotate(-90deg)"}},
+      e("circle",{cx:size/2,cy:size/2,r,fill:"none",stroke:"rgba(255,255,255,0.06)",strokeWidth:"10"}),
+      e("circle",{cx:size/2,cy:size/2,r,fill:"none",stroke:color,strokeWidth:"10",strokeDasharray:circ,strokeDashoffset:circ-(circ*anim)/100,strokeLinecap:"round",style:{transition:"stroke 0.3s"}}),
+      e("text",{x:size/2,y:size/2,textAnchor:"middle",dominantBaseline:"central",fill:"#fff",fontSize:size*0.28,fontWeight:"800",fontFamily:"'DM Sans',sans-serif",style:{transform:"rotate(90deg)",transformOrigin:"center"}},anim)
+    ),
+    e("span",{style:{color,fontWeight:700,fontSize:"0.92rem"}},label),
+    sub&&e("span",{style:{color:"rgba(255,255,255,0.35)",fontSize:"0.72rem"}},sub)
+  );
+}
+
+function Bar({ label, value, delay=0 }) {
+  const [w,setW]=useState(0);
+  useEffect(()=>{ const t=setTimeout(()=>setW(value),delay); return ()=>clearTimeout(t); },[value,delay]);
+  const color=value>=80?"#34d399":value>=60?"#fbbf24":value>=40?"#fb923c":"#f87171";
+  return e("div",{style:{display:"flex",alignItems:"center",gap:"0.75rem"}},
+    e("span",{style:{width:82,fontSize:"0.76rem",color:"rgba(255,255,255,0.45)",fontFamily:"'JetBrains Mono',monospace",flexShrink:0}},label),
+    e("div",{style:{flex:1,height:7,background:"rgba(255,255,255,0.06)",borderRadius:99,overflow:"hidden"}},
+      e("div",{style:{height:"100%",width:`${w}%`,background:color,borderRadius:99,transition:"width 1s cubic-bezier(.4,0,.2,1)"}})
+    ),
+    e("span",{style:{width:28,fontSize:"0.76rem",fontWeight:700,color,fontFamily:"'JetBrains Mono',monospace",textAlign:"right"}},value)
+  );
+}
+
+function Tag({ children, color="#34d399" }) {
+  return e("span",{style:{display:"inline-block",padding:"0.28rem 0.65rem",borderRadius:"99px",fontSize:"0.75rem",fontWeight:600,background:`${color}15`,border:`1px solid ${color}30`,color,fontFamily:"'JetBrains Mono',monospace"}},children);
+}
+
+function Card({ icon, title, children, delay=0 }) {
+  return e("div",{style:{background:"rgba(255,255,255,0.028)",borderRadius:"1rem",padding:"1.4rem",border:"1px solid rgba(255,255,255,0.055)",animation:`fadeUp 0.45s ${delay}s both ease-out`}},
+    e("div",{style:{display:"flex",alignItems:"center",gap:"0.55rem",marginBottom:"0.9rem"}},
+      e("span",{style:{fontSize:"1.15rem"}},icon),
+      e("h3",{style:{margin:0,fontSize:"0.95rem",fontWeight:700,color:"#e2e8f0",fontFamily:"'DM Sans',sans-serif"}},title)
+    ),
+    children
+  );
+}
+
+function RewriteCard({ original, improved, index }) {
+  const [copied,setCopied]=useState(false);
+  const copy=()=>navigator.clipboard.writeText(improved).then(()=>{ setCopied(true); setTimeout(()=>setCopied(false),2000); });
+  return e("div",{style:{borderRadius:"0.7rem",overflow:"hidden",border:"1px solid rgba(255,255,255,0.065)",animation:`fadeUp 0.4s ${index*0.09}s both ease-out`}},
+    e("div",{style:{padding:"0.8rem 1rem",background:"rgba(248,113,113,0.045)",borderBottom:"1px solid rgba(255,255,255,0.045)"}},
+      e("div",{style:{fontSize:"0.65rem",fontWeight:700,color:"#f87171",fontFamily:"'JetBrains Mono',monospace",marginBottom:"0.35rem",letterSpacing:"0.06em"}},"BEFORE"),
+      e("p",{style:{margin:0,fontSize:"0.83rem",color:"rgba(255,255,255,0.42)",lineHeight:1.6,fontStyle:"italic"}},original)
+    ),
+    e("div",{style:{padding:"0.8rem 1rem",background:"rgba(52,211,153,0.032)"}},
+      e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"0.35rem"}},
+        e("span",{style:{fontSize:"0.65rem",fontWeight:700,color:"#34d399",fontFamily:"'JetBrains Mono',monospace",letterSpacing:"0.06em"}},"AFTER"),
+        e("button",{onClick:copy,style:{background:copied?"rgba(52,211,153,0.14)":"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.09)",borderRadius:"0.35rem",padding:"0.12rem 0.5rem",fontSize:"0.66rem",color:copied?"#34d399":"rgba(255,255,255,0.38)",cursor:"pointer",fontFamily:"'JetBrains Mono',monospace",transition:"all 0.2s"}},copied?"✓ Copied":"Copy")
+      ),
+      e("p",{style:{margin:0,fontSize:"0.83rem",color:"rgba(255,255,255,0.75)",lineHeight:1.6,fontWeight:500}},improved)
+    )
+  );
+}
+
+/* ─── REWRITTEN RESUME PANEL ──────────────────────────────────────────────── */
+function RewrittenResumePanel({ resume, loading, onClose }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => navigator.clipboard.writeText(resume).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2500); });
+
+  return e("div",{style:{background:"rgba(96,165,250,0.04)",border:"1px solid rgba(96,165,250,0.2)",borderRadius:"1rem",overflow:"hidden",animation:"fadeUp 0.45s ease-out"}},
+    // Header
+    e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"1rem 1.4rem",borderBottom:"1px solid rgba(255,255,255,0.06)",background:"rgba(96,165,250,0.06)"}},
+      e("div",{style:{display:"flex",alignItems:"center",gap:"0.55rem"}},
+        e("span",{style:{fontSize:"1.1rem"}},"✨"),
+        e("h3",{style:{margin:0,fontSize:"0.95rem",fontWeight:700,color:"#60a5fa",fontFamily:"'DM Sans',sans-serif"}},
+          loading ? "Rewriting your resume with AI…" : "Your Rewritten Resume"
+        )
+      ),
+      !loading && e("div",{style:{display:"flex",gap:"0.5rem"}},
+        e("button",{onClick:copy,style:{background:copied?"rgba(52,211,153,0.12)":"rgba(255,255,255,0.05)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:"0.45rem",padding:"0.35rem 0.8rem",fontSize:"0.75rem",color:copied?"#34d399":"rgba(255,255,255,0.5)",cursor:"pointer",fontFamily:"'JetBrains Mono',monospace",transition:"all 0.2s",display:"flex",alignItems:"center",gap:"0.4rem"}},
+          copied?"✓ Copied!":"📋 Copy All"
+        ),
+        e("button",{onClick:onClose,style:{background:"rgba(248,113,113,0.06)",border:"1px solid rgba(248,113,113,0.15)",borderRadius:"0.45rem",padding:"0.35rem 0.8rem",fontSize:"0.75rem",color:"#f87171",cursor:"pointer",fontFamily:"'JetBrains Mono',monospace"}},
+          "✕ Close"
+        )
+      )
+    ),
+    // Content
+    loading
+      ? e("div",{style:{display:"flex",flexDirection:"column",alignItems:"center",gap:"1rem",padding:"3rem"}},
+          e(Spinner,{size:32,color:"#60a5fa",bg:"rgba(96,165,250,0.2)"}),
+          e("p",{style:{color:"rgba(255,255,255,0.35)",fontSize:"0.82rem",fontFamily:"'JetBrains Mono',monospace"}},"Claude is rewriting your resume…")
+        )
+      : e("pre",{style:{padding:"1.4rem",margin:0,whiteSpace:"pre-wrap",wordBreak:"break-word",fontSize:"0.83rem",color:"rgba(255,255,255,0.75)",lineHeight:1.78,fontFamily:"'JetBrains Mono',monospace",maxHeight:"520px",overflowY:"auto"}},
+          resume
+        )
+  );
+}
+
+/* ─── RESULTS PANEL ───────────────────────────────────────────────────────── */
+function Results({ result, isDemo, resume, job, onReset, onExport, exporting }) {
+  const [rewriting, setRewriting] = useState(false);
+  const [rewritten, setRewritten] = useState(null);
+  const [rewriteErr, setRewriteErr] = useState("");
+
+  async function rewriteResume() {
+    if (isDemo) { setRewriteErr("Demo mode — paste your real resume and job description to use the rewriter."); return; }
+    setRewriting(true); setRewritten(null); setRewriteErr("");
+    try {
+      const prompt = REWRITE_PROMPT
+        .replace("{RESUME}", resume)
+        .replace("{JOB}", job)
+        .replace("{KEYWORDS}", (result.missingKeywords||[]).join(", "))
+        .replace("{SUGGESTIONS}", (result.suggestions||[]).join("; "));
+      const d = await callClaude([{ role:"user", content:prompt }], 2500);
+      if (d.error) { setRewriteErr("API error: " + d.error.message); setRewriting(false); return; }
+      const text = (d.content||[]).map(b=>b.text||"").join("").trim();
+      if (text) setRewritten(text);
+      else setRewriteErr("Rewrite failed. Please try again.");
+    } catch { setRewriteErr("Rewrite failed — check your API key."); }
+    setRewriting(false);
+  }
+
+  return e("div",{style:{display:"flex",flexDirection:"column",gap:"1.15rem"}},
+
+    // Demo banner
+    isDemo&&e("div",{style:{background:"rgba(251,191,36,0.065)",border:"1px solid rgba(251,191,36,0.22)",borderRadius:"0.75rem",padding:"0.8rem 1rem",display:"flex",alignItems:"center",gap:"0.7rem"}},
+      e("span",{style:{fontSize:"0.95rem"}},"✨"),
+      e("span",{style:{fontSize:"0.82rem",color:"rgba(255,255,255,0.5)"}},
+        e("strong",{style:{color:"#fbbf24"}},"Demo Mode — "),
+        "Showing a sample result. Paste your own resume + job description for a real analysis."
+      )
+    ),
+
+    // Scores
+    e("div",{style:{display:"flex",gap:"1.5rem",justifyContent:"center",flexWrap:"wrap",padding:"2rem",background:"rgba(255,255,255,0.018)",borderRadius:"1.2rem",border:"1px solid rgba(255,255,255,0.055)",animation:"fadeUp 0.45s both ease-out"}},
+      e(CircularScore,{score:result.score,label:result.scoreLabel,sub:"Overall Match"}),
+      e(CircularScore,{score:result.atsScore,label:"ATS Score",size:118,sub:"ATS Compatibility"})
+    ),
+
+    // Breakdown
+    result.breakdown&&e(Card,{icon:"📊",title:"Score Breakdown",delay:0.06},
+      e("div",{style:{display:"flex",flexDirection:"column",gap:"0.7rem"}},
+        e(Bar,{label:"Experience",value:result.breakdown.experience,delay:100}),
+        e(Bar,{label:"Skills",    value:result.breakdown.skills,    delay:180}),
+        e(Bar,{label:"Education", value:result.breakdown.education, delay:260}),
+        e(Bar,{label:"Keywords",  value:result.breakdown.keywords,  delay:340})
+      )
+    ),
+
+    // Summary
+    e(Card,{icon:"📋",title:"Summary",delay:0.1},
+      e("p",{style:{color:"rgba(255,255,255,0.58)",fontSize:"0.88rem",lineHeight:1.78,margin:0}},result.summary)
+    ),
+
+    // Strengths
+    e(Card,{icon:"💪",title:"Your Strengths",delay:0.14},
+      e("div",{style:{display:"flex",flexDirection:"column",gap:"0.55rem"}},
+        (result.strengths||[]).map((s,i)=>e("div",{key:i,style:{display:"flex",alignItems:"flex-start",gap:"0.55rem"}},
+          e("span",{style:{color:"#34d399",fontWeight:700,flexShrink:0,marginTop:"0.05rem"}},"✓"),
+          e("span",{style:{color:"rgba(255,255,255,0.58)",fontSize:"0.86rem",lineHeight:1.62}},s)
+        ))
+      )
+    ),
+
+    // Missing keywords
+    e(Card,{icon:"🔍",title:"Missing Keywords",delay:0.18},
+      e("div",{style:{display:"flex",flexWrap:"wrap",gap:"0.45rem"}},
+        (result.missingKeywords||[]).map((k,i)=>e(Tag,{key:i,color:"#f87171"},k))
+      )
+    ),
+
+    // Bullet rewrites
+    result.rewrites&&result.rewrites.length>0&&e(Card,{icon:"✏️",title:"Bullet Point Rewrites",delay:0.22},
+      e("p",{style:{color:"rgba(255,255,255,0.3)",fontSize:"0.76rem",margin:"0 0 0.85rem",fontFamily:"'JetBrains Mono',monospace"}},"AI-suggested improvements — click Copy to use in your resume"),
+      e("div",{style:{display:"flex",flexDirection:"column",gap:"0.7rem"}},
+        result.rewrites.map((r,i)=>e(RewriteCard,{key:i,original:r.original,improved:r.improved,index:i}))
+      )
+    ),
+
+    // Suggestions
+    e(Card,{icon:"💡",title:"Suggestions to Improve",delay:0.26},
+      e("div",{style:{display:"flex",flexDirection:"column",gap:"0.65rem"}},
+        (result.suggestions||[]).map((s,i)=>e("div",{key:i,style:{display:"flex",alignItems:"flex-start",gap:"0.65rem",padding:"0.7rem 0.9rem",background:"rgba(255,255,255,0.018)",borderRadius:"0.55rem",border:"1px solid rgba(255,255,255,0.035)"}},
+          e("span",{style:{background:"rgba(96,165,250,0.11)",color:"#60a5fa",width:20,height:20,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.68rem",fontWeight:800,flexShrink:0}},i+1),
+          e("span",{style:{color:"rgba(255,255,255,0.58)",fontSize:"0.86rem",lineHeight:1.62}},s)
+        ))
+      )
+    ),
+
+    // ATS tips
+    e(Card,{icon:"🤖",title:"ATS Compatibility Tips",delay:0.3},
+      e("div",{style:{display:"flex",flexDirection:"column",gap:"0.55rem"}},
+        (result.atsTips||[]).map((t,i)=>e("div",{key:i,style:{display:"flex",alignItems:"flex-start",gap:"0.55rem"}},
+          e("span",{style:{color:"#fbbf24",flexShrink:0}},"⚠"),
+          e("span",{style:{color:"rgba(255,255,255,0.58)",fontSize:"0.86rem",lineHeight:1.62}},t)
+        ))
+      )
+    ),
+
+    // ── Rewrite CTA ──
+    !rewritten&&!rewriting&&e("div",{style:{background:"linear-gradient(135deg,rgba(96,165,250,0.06),rgba(167,139,250,0.06))",border:"1px solid rgba(96,165,250,0.18)",borderRadius:"1rem",padding:"1.5rem",animation:"fadeUp 0.45s 0.34s both ease-out",textAlign:"center"}},
+      e("div",{style:{fontSize:"2rem",marginBottom:"0.5rem"}},"🔄"),
+      e("h3",{style:{color:"#e2e8f0",fontWeight:700,fontSize:"1rem",fontFamily:"'DM Sans',sans-serif",margin:"0 0 0.4rem"}},"Get a Fully Rewritten Resume"),
+      e("p",{style:{color:"rgba(255,255,255,0.42)",fontSize:"0.85rem",lineHeight:1.65,margin:"0 0 1.1rem"}},"Claude will rewrite your entire resume tailored to this job — keeping your real experience, adding missing keywords, and transforming every bullet into a powerful, metric-driven statement."),
+      rewriteErr&&e("p",{style:{color:"#f87171",fontSize:"0.8rem",marginBottom:"0.75rem",fontFamily:"'JetBrains Mono',monospace"}},rewriteErr),
+      e("button",{onClick:rewriteResume,style:{padding:"0.85rem 2rem",borderRadius:"0.75rem",border:"none",fontSize:"0.95rem",fontWeight:800,fontFamily:"'DM Sans',sans-serif",cursor:"pointer",background:"linear-gradient(135deg,#60a5fa,#a78bfa)",color:"#fff",display:"inline-flex",alignItems:"center",gap:"0.55rem",transition:"all 0.25s"}},
+        "✨ Rewrite My Resume for This Job"
+      )
+    ),
+
+    // Rewriting spinner / result
+    (rewriting||rewritten)&&e(RewrittenResumePanel,{
+      resume:rewritten||"",
+      loading:rewriting,
+      onClose:()=>{ setRewritten(null); setRewriteErr(""); }
+    }),
+
+    // Action buttons
+    e("div",{style:{display:"flex",gap:"0.7rem",animation:"fadeUp 0.45s 0.38s both ease-out",marginTop:"0.25rem"}},
+      e("button",{onClick:onReset,style:{flex:1,padding:"0.95rem",borderRadius:"0.75rem",fontSize:"0.9rem",fontWeight:700,fontFamily:"'DM Sans',sans-serif",cursor:"pointer",border:"1px solid rgba(52,211,153,0.22)",background:"rgba(52,211,153,0.055)",color:"#34d399",transition:"all 0.25s"}},"← Analyze Another"),
+      e("button",{onClick:()=>onExport(rewritten),disabled:exporting,style:{flex:1,padding:"0.95rem",borderRadius:"0.75rem",fontSize:"0.9rem",fontWeight:700,fontFamily:"'DM Sans',sans-serif",cursor:exporting?"wait":"pointer",border:"1px solid rgba(96,165,250,0.22)",background:"rgba(96,165,250,0.055)",color:"#60a5fa",transition:"all 0.25s",display:"flex",alignItems:"center",justifyContent:"center",gap:"0.5rem"}},
+        exporting?e(Spinner,{size:14,color:"#60a5fa",bg:"rgba(96,165,250,0.25)"}):null,
+        exporting?"Generating PDF…":"⬇ Export PDF"
+      )
+    )
+  );
+}
+
+/* ─── MAIN APP ────────────────────────────────────────────────────────────── */
+function App() {
+  const [resume,   setResume]   = useState("");
+  const [job,      setJob]      = useState("");
+  const [jobUrl,   setJobUrl]   = useState("");
+  const [result,   setResult]   = useState(null);
+  const [loading,  setLoading]  = useState(false);
+  const [urlLoad,  setUrlLoad]  = useState(false);
+  const [fileLoad, setFileLoad] = useState(false);
+  const [error,    setError]    = useState("");
+  const [ferr,     setFerr]     = useState({resume:false,job:false});
+  const [fileName, setFileName] = useState("");
+  const [preview,  setPreview]  = useState(false);
+  const [isDemo,   setIsDemo]   = useState(false);
+  const [exporting,setExporting]= useState(false);
+  const fileRef    = useRef(null);
+  const resultsRef = useRef(null);
+
+  function scrollToResults() {
+    setTimeout(()=>{ resultsRef.current&&resultsRef.current.scrollIntoView({behavior:"smooth",block:"start"}); },120);
+  }
+
+  /* ── Demo ── */
+  function runDemo() {
+    setResume(DEMO_RESUME); setJob(DEMO_JOB); setIsDemo(true);
+    setResult(null); setError(""); setFerr({resume:false,job:false}); setPreview(false);
+    setLoading(true);
+    setTimeout(()=>{ setLoading(false); setResult(DEMO_RESULT); scrollToResults(); }, 1500);
+  }
+
+  /* ── Export PDF (text-based, no html2canvas) ── */
+  function handleExport(rewrittenResume) {
+    setExporting(true);
+    setTimeout(()=>{
+      try { exportResultsPDF(result, rewrittenResume); }
+      catch(err) { alert("PDF generation failed: " + err.message); }
+      setExporting(false);
+    }, 100);
+  }
+
+  /* ── File upload ── */
+  async function handleFile(ev) {
+    const file=ev.target.files&&ev.target.files[0]; if(!file) return;
+    setFileName(file.name); setError("");
+    if(file.type==="text/plain"||file.name.endsWith(".txt")){ setResume(await file.text()); return; }
+    if(file.type==="application/pdf"||file.name.endsWith(".pdf")){
+      setFileLoad(true);
+      try {
+        const reader=new FileReader();
+        await new Promise((res,rej)=>{ reader.onload=res; reader.onerror=rej; reader.readAsDataURL(file); });
+        const d=await callClaude([{role:"user",content:[{type:"document",source:{type:"base64",media_type:"application/pdf",data:reader.result.split(",")[1]}},{type:"text",text:"Extract all text from this resume PDF. Return only raw text."}]}],2000);
+        const t=(d.content||[]).map(b=>b.text||"").join("");
+        if(t){setResume(t);setPreview(true);}else setError("Couldn't extract PDF text. Try pasting.");
+      } catch{ setError("Failed to read PDF."); } finally{ setFileLoad(false); }
+      return;
+    }
+    if(file.name.endsWith(".docx")||file.name.endsWith(".doc")){
+      setFileLoad(true);
+      try{ const ab=await file.arrayBuffer(); const x=await mammoth.extractRawText({arrayBuffer:ab}); if(x.value){setResume(x.value);setPreview(true);}else setError("Couldn't extract doc text."); }
+      catch{ setError("Failed to read Word doc."); } finally{ setFileLoad(false); }
+      return;
+    }
+    try{ setResume(await file.text()); }catch{ setError("Can't read this file type."); }
+  }
+
+  /* ── URL scrape ── */
+  async function scrapeUrl() {
+    const url=jobUrl.trim(); if(!url) return;
+    if(!/^https?:\/\/.+/.test(url)){setError("Enter a valid URL.");return;}
+    setUrlLoad(true); setError("");
+    try {
+      const d=await callClaude([{role:"user",content:`Visit this URL and extract ONLY the job description text. Return raw text only: ${url}`}],1500);
+      const t=(d.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("");
+      if(t.length>80){setJob(t);setJobUrl("");setFerr(p=>({...p,job:false}));}
+      else setError("Couldn't extract job from that URL. Try pasting it.");
+    } catch{ setError("Failed to fetch job posting."); } finally{ setUrlLoad(false); }
+  }
+
+  /* ── Analyze ── */
+  async function analyze() {
+    const fe={resume:!resume.trim(),job:!job.trim()}; setFerr(fe);
+    if(fe.resume||fe.job){setError("Please provide both a resume and job description.");return;}
+    setError(""); setLoading(true); setResult(null); setIsDemo(false);
+    try {
+      const d=await callClaude([{role:"user",content:ANALYSIS_PROMPT.replace("{RESUME}",resume).replace("{JOB}",job)}],1800);
+      if(d.error){setError("API error: "+d.error.message);setLoading(false);return;}
+      const t=(d.content||[]).map(b=>b.text||"").join("");
+      let parsed; try{parsed=JSON.parse(t.replace(/```json|```/g,"").trim());}catch{setError("AI returned unexpected response. Try again.");setLoading(false);return;}
+      setResult(parsed); scrollToResults();
+    } catch{ setError("Analysis failed — check your API key and connection."); }
+    setLoading(false);
+  }
+
+  function reset(){ setResume("");setJob("");setJobUrl("");setResult(null);setError("");setFileName("");setFerr({resume:false,job:false});setPreview(false);setIsDemo(false); }
+
+  const wc=s=>s.split(/\s+/).filter(Boolean).length;
+  const ta=err=>({width:"100%",minHeight:190,background:err?"rgba(248,113,113,0.038)":"rgba(255,255,255,0.038)",border:`1px solid ${err?"rgba(248,113,113,0.38)":"rgba(255,255,255,0.09)"}`,borderRadius:"0.75rem",padding:"0.95rem 0.95rem 1.7rem",color:"#e2e8f0",fontSize:"0.86rem",fontFamily:"'JetBrains Mono',monospace",lineHeight:1.72,resize:"vertical",outline:"none",transition:"border-color 0.25s",boxSizing:"border-box"});
+
+  return e("div",{style:{minHeight:"100vh",background:"#0a0a0f",backgroundImage:"radial-gradient(ellipse at 20% 0%,rgba(52,211,153,0.038) 0%,transparent 58%),radial-gradient(ellipse at 80% 100%,rgba(96,165,250,0.028) 0%,transparent 58%)",padding:"2rem 1rem 4rem",fontFamily:"'DM Sans',sans-serif"}},
+    e("div",{style:{maxWidth:"700px",margin:"0 auto"}},
+
+      /* Header */
+      e("div",{style:{textAlign:"center",marginBottom:"2.25rem",animation:"fadeUp 0.5s ease-out"}},
+        e("div",{style:{display:"inline-flex",alignItems:"center",gap:"0.45rem",padding:"0.35rem 0.95rem",borderRadius:"99px",background:"rgba(52,211,153,0.07)",border:"1px solid rgba(52,211,153,0.18)",marginBottom:"1.1rem",fontSize:"0.75rem",color:"#34d399",fontWeight:600}},
+          e("span",{style:{width:5,height:5,borderRadius:"50%",background:"#34d399",animation:"pulse 2s infinite"}}),
+          "AI-Powered · Claude Sonnet 4"
+        ),
+        e("h1",{style:{fontSize:"clamp(1.75rem,5vw,2.5rem)",fontWeight:800,color:"#fff",margin:"0 0 0.45rem",lineHeight:1.12,letterSpacing:"-0.03em"}},
+          "Resume ",e("span",{style:{color:"#34d399"}},"Analyzer")
+        ),
+        e("p",{style:{color:"rgba(255,255,255,0.42)",fontSize:"0.97rem",margin:"0 0 1.2rem",lineHeight:1.62}},
+          "Paste your resume & a job description — get an AI-powered match score + rewritten resume"
+        ),
+        e("button",{onClick:runDemo,style:{display:"inline-flex",alignItems:"center",gap:"0.45rem",padding:"0.5rem 1.2rem",borderRadius:"99px",border:"1px solid rgba(251,191,36,0.32)",background:"rgba(251,191,36,0.07)",color:"#fbbf24",fontSize:"0.8rem",fontWeight:700,cursor:"pointer",fontFamily:"'JetBrains Mono',monospace",transition:"all 0.2s"}},
+          "▶ Try Demo — no API key needed"
+        )
+      ),
+
+      /* Loading */
+      loading&&e("div",{style:{display:"flex",flexDirection:"column",alignItems:"center",gap:"1rem",padding:"4rem 2rem",animation:"fadeUp 0.4s ease-out"}},
+        e(Spinner,{size:38,color:"#34d399",bg:"rgba(52,211,153,0.18)"}),
+        e("p",{style:{color:"rgba(255,255,255,0.42)",fontSize:"0.9rem",fontFamily:"'JetBrains Mono',monospace"}},"Analyzing with Claude AI…")
+      ),
+
+      /* Input form */
+      !result&&!loading&&e("div",{style:{display:"flex",flexDirection:"column",gap:"1.35rem",animation:"fadeUp 0.5s 0.08s both ease-out"}},
+
+        /* Resume */
+        e("div",null,
+          e("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:"0.55rem"}},
+            e("label",{style:{fontSize:"0.86rem",fontWeight:700,color:ferr.resume?"#f87171":"#e2e8f0"}},
+              "📄 Resume ",ferr.resume&&e("span",{style:{fontWeight:400,fontSize:"0.78rem"}},"— required")
+            ),
+            e("div",{style:{display:"flex",gap:"0.45rem",alignItems:"center"}},
+              resume&&e("button",{onClick:()=>setPreview(v=>!v),style:{background:"rgba(96,165,250,0.07)",border:"1px solid rgba(96,165,250,0.18)",borderRadius:"0.45rem",padding:"0.3rem 0.75rem",color:"#60a5fa",fontSize:"0.75rem",fontWeight:600,cursor:"pointer",fontFamily:"'JetBrains Mono',monospace"}},preview?"Hide":"Show Preview"),
+              e("button",{onClick:()=>fileRef.current&&fileRef.current.click(),disabled:fileLoad,style:{background:"rgba(52,211,153,0.07)",border:"1px solid rgba(52,211,153,0.18)",borderRadius:"0.45rem",padding:"0.3rem 0.75rem",color:"#34d399",fontSize:"0.75rem",fontWeight:600,cursor:fileLoad?"wait":"pointer",fontFamily:"'JetBrains Mono',monospace",display:"flex",alignItems:"center",gap:"0.38rem"}},
+                fileLoad?e(Spinner,{size:11}):null,
+                fileLoad?"Reading…":(fileName||"Upload File")
+              ),
+              e("input",{ref:fileRef,type:"file",accept:".pdf,.txt,.doc,.docx",onChange:handleFile,style:{display:"none"}})
+            )
+          ),
+          preview&&resume
+            ?e("div",{style:{background:"rgba(96,165,250,0.035)",border:"1px solid rgba(96,165,250,0.13)",borderRadius:"0.75rem",padding:"0.9rem",maxHeight:190,overflowY:"auto",fontSize:"0.78rem",color:"rgba(255,255,255,0.45)",lineHeight:1.7,fontFamily:"'JetBrains Mono',monospace",whiteSpace:"pre-wrap"}},resume)
+            :e("div",{style:{position:"relative"}},
+              e("textarea",{value:resume,onChange:ev=>{setResume(ev.target.value);setFerr(p=>({...p,resume:false}));},placeholder:"Paste your resume text here…",style:ta(ferr.resume)}),
+              e("span",{style:{position:"absolute",bottom:"0.55rem",right:"0.75rem",fontSize:"0.68rem",color:"rgba(255,255,255,0.18)",fontFamily:"'JetBrains Mono',monospace",pointerEvents:"none"}},wc(resume)+" words")
+            )
+        ),
+
+        /* Job */
+        e("div",null,
+          e("label",{style:{display:"block",fontSize:"0.86rem",fontWeight:700,color:ferr.job?"#f87171":"#e2e8f0",marginBottom:"0.55rem"}},
+            "💼 Job Description ",ferr.job&&e("span",{style:{fontWeight:400,fontSize:"0.78rem"}},"— required")
+          ),
+          e("div",{style:{display:"flex",gap:"0.45rem",marginBottom:"0.55rem"}},
+            e("input",{value:jobUrl,onChange:ev=>setJobUrl(ev.target.value),onKeyDown:ev=>ev.key==="Enter"&&scrapeUrl(),placeholder:"Paste a job posting URL and click Import…",style:{flex:1,background:"rgba(255,255,255,0.038)",border:"1px solid rgba(255,255,255,0.09)",borderRadius:"0.55rem",padding:"0.5rem 0.85rem",color:"#e2e8f0",fontSize:"0.8rem",fontFamily:"'JetBrains Mono',monospace",transition:"border-color 0.2s"}}),
+            e("button",{onClick:scrapeUrl,disabled:urlLoad||!jobUrl.trim(),style:{background:"rgba(96,165,250,0.09)",border:"1px solid rgba(96,165,250,0.22)",borderRadius:"0.55rem",padding:"0.5rem 0.95rem",color:"#60a5fa",fontSize:"0.78rem",fontWeight:600,whiteSpace:"nowrap",cursor:urlLoad||!jobUrl.trim()?"default":"pointer",opacity:!jobUrl.trim()?0.42:1,fontFamily:"'DM Sans',sans-serif",display:"flex",alignItems:"center",gap:"0.38rem",transition:"opacity 0.2s"}},
+              urlLoad?e(Spinner,{size:11,color:"#60a5fa",bg:"rgba(96,165,250,0.25)"}):null,
+              urlLoad?" Fetching…":"↓ Import"
+            )
+          ),
+          e("div",{style:{position:"relative"}},
+            e("textarea",{value:job,onChange:ev=>{setJob(ev.target.value);setFerr(p=>({...p,job:false}));},placeholder:"Or paste the job description here…",style:ta(ferr.job)}),
+            e("span",{style:{position:"absolute",bottom:"0.55rem",right:"0.75rem",fontSize:"0.68rem",color:"rgba(255,255,255,0.18)",fontFamily:"'JetBrains Mono',monospace",pointerEvents:"none"}},wc(job)+" words")
+          )
+        ),
+
+        /* Error */
+        error&&e("div",{style:{background:"rgba(248,113,113,0.07)",border:"1px solid rgba(248,113,113,0.18)",borderRadius:"0.7rem",padding:"0.75rem 0.95rem",color:"#f87171",fontSize:"0.83rem",fontWeight:500,display:"flex",gap:"0.45rem",alignItems:"flex-start"}},
+          e("span",{style:{flexShrink:0}},"⚠")," ",error
+        ),
+
+        /* Analyze button */
+        e("button",{onClick:analyze,disabled:loading||fileLoad||urlLoad,style:{width:"100%",padding:"1rem",borderRadius:"0.75rem",border:"none",fontSize:"0.98rem",fontWeight:800,fontFamily:"'DM Sans',sans-serif",cursor:"pointer",background:"linear-gradient(135deg,#34d399,#2dd4bf)",color:"#0a0a0f",transition:"all 0.28s",display:"flex",alignItems:"center",justifyContent:"center",gap:"0.55rem"}},
+          "⚡ Analyze Resume"
+        )
+      ),
+
+      /* Results */
+      result&&!loading&&e("div",{ref:resultsRef},
+        e(Results,{result,isDemo,resume,job,onReset:reset,onExport:handleExport,exporting})
+      ),
+
+      /* Footer */
+      e("div",{style:{textAlign:"center",marginTop:"2.5rem",color:"rgba(255,255,255,0.18)",fontSize:"0.72rem",fontFamily:"'JetBrains Mono',monospace"}},
+        "Built by Biruk Aregu · Powered by Claude AI"
+      )
+    )
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(e(App));
+</script>
+</body>
+</html>
